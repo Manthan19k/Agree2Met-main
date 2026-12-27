@@ -190,7 +190,7 @@ jobs:
         run: bash ops/ci/verify-images.sh
 
       - name: Trivy scan (agree2met-api — fail on fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           image-ref: ${{ env.API_IMAGE }}
           format: sarif
@@ -200,7 +200,7 @@ jobs:
           exit-code: '1'
 
       - name: Trivy scan (agree2met-worker — fail on fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           image-ref: ${{ env.WORKER_IMAGE }}
           format: sarif
@@ -210,7 +210,7 @@ jobs:
           exit-code: '1'
 
       - name: Trivy scan (agree2met-client — fail on fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # 0.36.0
         with:
           image-ref: ${{ env.CLIENT_IMAGE }}
           format: sarif
