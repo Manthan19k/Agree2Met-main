@@ -1,0 +1,37 @@
+{
+  "name": "agree2met-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Agree2Met - Digital Agreement Management SaaS Platform",
+  "engines": {
+    "node": ">=24.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "infra:up": "docker-compose up -d",
+    "infra:down": "docker-compose down",
+    "infra:status": "docker-compose ps",
+    "dev:server": "npm run dev --prefix server",
+    "dev:client": "npm run dev --prefix client",
+    "dev:worker": "npm run worker --prefix server",
+    "build": "npm run build --prefix server && npm run build --prefix client",
+    "preflight:prod": "npm run preflight:prod --prefix server",
+    "test": "npm test --prefix server && npm test --prefix client",
+    "lint": "npm run lint --prefix server && npm run lint --prefix client",
+    "format": "npm run format --prefix server && npm run format --prefix client",
+    "test:e2e": "playwright test"
+  },
+  "keywords": [
+    "agreement",
+    "contracts",
+    "e-signature",
+    "saas"
+  ],
+  "author": "Agree2Met Engineering Team",
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
+    "lighthouse": "^13.7.0"
+  }
+}

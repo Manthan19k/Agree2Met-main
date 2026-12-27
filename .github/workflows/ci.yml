@@ -1,0 +1,348 @@
+name: Agree2Met CI
+
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-typecheck-security:
+    name: Lint, Typecheck & Static Security
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for secret scan)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            client/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci --prefix server
+          npm ci --prefix client
+
+      - name: Server ESLint, E2E Sleep-Ban & Security SAST
+        run: |
+          npm --prefix server run lint
+          npm --prefix server run lint:e2e
+          npm --prefix server run lint:security
+
+      - name: Server Typecheck
+        run: npm --prefix server run typecheck
+
+      - name: Client ESLint & Typecheck
+        run: |
+          npm --prefix client run lint
+          npm --prefix client run typecheck
+
+      - name: Secret, Env & License Compliance Scan
+        run: npm --prefix server run security:scan
+
+      - name: Runtime Dependency Audit Gate
+        run: |
+          npm --prefix client audit --omit=dev --audit-level=high
+          npm --prefix server audit --omit=dev --audit-level=critical
+
+  client-unit-coverage:
+    name: Client Unit Tests, Coverage & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install client dependencies
+        run: npm ci --prefix client
+
+      - name: Build client production bundle
+        env:
+          VITE_APP_MODE: real
+          NODE_ENV: production
+        run: |
+          npm --prefix client run build
+          node ops/verify-client-prod-bundle.mjs client/dist
+          node client/scripts/check-perf-budgets.mjs
+
+      - name: Run client unit tests with v8 coverage
+        run: |
+          npm --prefix client run test:coverage
+          npm --prefix client test -- src/test/server-prod-csp.test.ts src/test/vite-security.test.ts
+
+      - name: Upload client coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-coverage
+          path: client/coverage
+
+  server-unit-integration-security:
+    name: Server Unit, Integration, AuthZ, Security & Coverage
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        env:
+          POSTGRES_USER: agree2met
+          POSTGRES_PASSWORD: agree2met_dev_pass
+          POSTGRES_DB: agree2met_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd="pg_isready -U agree2met -d agree2met_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+      storage:
+        image: zenko/cloudserver:latest
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        env:
+          SCALITY_ACCESS_KEY_ID: minioadmin
+          SCALITY_SECRET_ACCESS_KEY: minioadmin
+          REMOTE_MANAGEMENT_DISABLE: '1'
+        ports:
+          - 9000:8000
+
+      mailpit:
+        image: axllent/mailpit:latest
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        env:
+          MP_SMTP_AUTH_ACCEPT_ANY: '1'
+          MP_SMTP_AUTH_ALLOW_INSECURE: '1'
+        ports:
+          - 1025:1025
+          - 8025:8025
+
+    env:
+      NODE_ENV: test
+      PORT: '5000'
+      CLIENT_URL: http://localhost:5173
+      DATABASE_URL: postgresql://agree2met:agree2met_dev_pass@localhost:5433/agree2met_test?schema=public
+      REDIS_URL: redis://localhost:6379/1
+      REDIS_KEY_PREFIX: agree2met_test
+      STORAGE_ENDPOINT: localhost
+      STORAGE_PORT: '9000'
+      STORAGE_USE_SSL: 'false'
+      STORAGE_ACCESS_KEY: minioadmin
+      STORAGE_SECRET_KEY: minioadmin
+      STORAGE_BUCKET: agree2met-test
+      STORAGE_REGION: us-east-1
+      SMTP_HOST: localhost
+      SMTP_PORT: '1025'
+      SMTP_SECURE: 'false'
+      JWT_ACCESS_SECRET: agree2met_ci_test_only_access_secret_minimum_32_characters
+      JWT_REFRESH_SECRET: agree2met_ci_test_only_refresh_secret_minimum_32_characters
+      AI_PROVIDER: fake
+      AI_MODEL: fake-ci-model
+      SCANNER_MODE: skipped
+      PDF_ALLOW_NO_SANDBOX: 'true'
+      REGISTRATION_MODE: open
+      OPS_TOKEN: agree2met_ci_test_only_ops_token_minimum_32_characters
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install server dependencies
+        run: npm ci --prefix server
+
+      - name: Generate Prisma client & prepare isolated test environment
+        run: |
+          npm --prefix server run prisma:generate
+          npm --prefix server run test:prepare
+
+      - name: Build server TypeScript output
+        run: npm --prefix server run build
+
+      - name: Run server unit, integration, authz & security suites with v8 coverage
+        run: npm --prefix server run test:coverage
+
+      - name: Upload server coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-coverage
+          path: server/coverage
+
+  e2e-playwright:
+    name: Playwright E2E (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - slug: core-flows
+            label: Core Flows
+            browsers: chromium
+            projects: --project=chromium
+            specs: e2e/landing-auth-flow.spec.ts e2e/core-flows.spec.ts e2e/phase10-regressions.spec.ts e2e/dead-control-audit.spec.ts
+          - slug: workflows
+            label: Workflows
+            browsers: chromium
+            projects: --project=chromium
+            specs: e2e/workflows-auth-team.spec.ts e2e/workflows-agreements-docs.spec.ts e2e/workflows-signing-integrity.spec.ts e2e/workflows-notif-ai-resilience.spec.ts
+          - slug: a11y-responsive
+            label: Accessibility & Responsive
+            browsers: chromium
+            projects: --project=chromium
+            specs: e2e/a11y-responsive.spec.ts
+          - slug: cross-browser
+            label: Cross-Browser
+            browsers: chromium firefox webkit
+            projects: --project=chromium --project=firefox --project=webkit
+            specs: e2e/cross-browser.spec.ts
+    services:
+      postgres:
+        image: postgres:16-alpine
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        env:
+          POSTGRES_USER: agree2met
+          POSTGRES_PASSWORD: agree2met_dev_pass
+          POSTGRES_DB: agree2met_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd="pg_isready -U agree2met -d agree2met_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+      storage:
+        image: zenko/cloudserver:latest
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        env:
+          SCALITY_ACCESS_KEY_ID: minioadmin
+          SCALITY_SECRET_ACCESS_KEY: minioadmin
+          REMOTE_MANAGEMENT_DISABLE: '1'
+        ports:
+          - 9000:8000
+
+      mailpit:
+        image: axllent/mailpit:latest
+        credentials:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        env:
+          MP_SMTP_AUTH_ACCEPT_ANY: '1'
+          MP_SMTP_AUTH_ALLOW_INSECURE: '1'
+        ports:
+          - 1025:1025
+          - 8025:8025
+
+    env:
+      NODE_ENV: test
+      PORT: '5000'
+      CLIENT_URL: http://localhost:5173
+      DATABASE_URL: postgresql://agree2met:agree2met_dev_pass@localhost:5433/agree2met_test?schema=public
+      REDIS_URL: redis://localhost:6379/1
+      REDIS_KEY_PREFIX: agree2met_test
+      STORAGE_ENDPOINT: localhost
+      STORAGE_PORT: '9000'
+      STORAGE_USE_SSL: 'false'
+      STORAGE_ACCESS_KEY: minioadmin
+      STORAGE_SECRET_KEY: minioadmin
+      STORAGE_BUCKET: agree2met-test
+      STORAGE_REGION: us-east-1
+      SMTP_HOST: localhost
+      SMTP_PORT: '1025'
+      SMTP_SECURE: 'false'
+      JWT_ACCESS_SECRET: agree2met_ci_test_only_access_secret_minimum_32_characters
+      JWT_REFRESH_SECRET: agree2met_ci_test_only_refresh_secret_minimum_32_characters
+      AI_PROVIDER: fake
+      AI_MODEL: fake-ci-model
+      SCANNER_MODE: skipped
+      PDF_ALLOW_NO_SANDBOX: 'true'
+      REGISTRATION_MODE: open
+      OPS_TOKEN: agree2met_ci_test_only_ops_token_minimum_32_characters
+      VITE_APP_MODE: real
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            client/package-lock.json
+
+      - name: Install workspace, server, client dependencies & Playwright browsers (${{ matrix.label }})
+        run: |
+          npm ci
+          npm ci --prefix server
+          npm ci --prefix client
+          npm --prefix server run prisma:generate
+          npx playwright install --with-deps ${{ matrix.browsers }}
+
+      - name: Run Playwright E2E tests (${{ matrix.label }})
+        run: npx playwright test ${{ matrix.specs }} ${{ matrix.projects }} --retries=1
+
+      - name: Upload Playwright failure traces & HTML report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts-${{ matrix.slug }}
+          path: e2e/artifacts
+          retention-days: 7
